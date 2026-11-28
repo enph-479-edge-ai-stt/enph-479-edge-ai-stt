@@ -15,11 +15,11 @@ FLAC -> features -> CMVN -> int8 -> **AM on the fabric** -> log-softmax -> beam 
 
 The decoder (beam search with the char LM and the word LM, built in C++ as `shared.decode.beam_cpp`) and the vocab are in `shared/` (the `stt-shared` package), a path dependency on `../shared`: training runs the same code on Colab.
 
-`prototype/` holds the checks that got here: the CPU stand-ins and timing (`bench.py`), the integer model that is the bit-exact reference for the board (`fixed.py`), and the board checks against it (`predict_one.py`, `fabric_am.py`, `fork_test.py`, and `fabric_decode.py`, the 500-clip check of `transcribe.py`). The package does no RNN math in software; `fixed.py` stays out of it. See its README.
+`checks/` holds the scripts that hold the fabric to the integer model: the integer model itself, the board's bit-exact reference (`fixed.py`), the whole pipeline on the CPU from a pair of weight images (`bench.py`), and the board checks against it (`fork_test.py`, and `fabric_decode.py`, the 500-clip check of `transcribe.py`). The package does no RNN math in software, so they stay out of it. See its README.
 
 ## Board setup: installing the runtime into PYNQ's venv
 
-The fabric needs root and PYNQ, so the runtime runs in Kria-PYNQ's venv as root. Point that venv at the two packages' `src/` folders in a checkout of this repo with a `.pth` file, add `soundfile` (FLAC input, which the venv doesn't have), and build the C++ search with the venv's Python (pybind11 is already in it). With the checkout in `~/stt-repo` and the kenlm 0.3.0 source unpacked as in `prototype/README.md`:
+The fabric needs root and PYNQ, so the runtime runs in Kria-PYNQ's venv as root. Point that venv at the two packages' `src/` folders in a checkout of this repo with a `.pth` file, add `soundfile` (FLAC input, which the venv doesn't have), and build the C++ search with the venv's Python (pybind11 is already in it). With the checkout in `~/stt-repo` and the kenlm 0.3.0 source unpacked as in `checks/README.md`:
 
 ```bash
 printf '%s\n' ~/stt-repo/shared/src ~/stt-repo/runtime/src \
@@ -70,4 +70,4 @@ Check it from a non-login shell (prints `/usr` and the venv's `xclbinutil`):
 ssh kv260 '/usr/local/share/pynq-venv/bin/python3 -c "import os, shutil; print(os.environ.get(\"XILINX_XRT\"), shutil.which(\"xclbinutil\"))"'
 ```
 
-Then `prototype/fabric.py` connects to the FPGA without writing to it, and should print `EmbeddedDevice 'KV260'` with the FPGA Manager `operating`. With the fix in, `sudo /usr/local/share/pynq-venv/bin/python3` loads overlays from plain SSH (first done 2026-11-14 with the `hardware/vivado/` bitstream).
+With the fix in, `sudo /usr/local/share/pynq-venv/bin/python3` loads overlays from plain SSH (first done 2026-11-14 with the `hardware/vivado/` bitstream).

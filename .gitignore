@@ -40,8 +40,6 @@ wandb/
 # the features golden case's clip
 !/shared/golden/**/*.flac
 
-# the figure runtime/prototype/show_features_golden.py draws
-/runtime/prototype/show_features_golden.png
 
 # --- FPGA build junk ---
 *.bit

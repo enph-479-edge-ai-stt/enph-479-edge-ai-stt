@@ -1,6 +1,7 @@
 """Integer model of the fabric: the AM and CM as the RTL's arithmetic computes them, in numpy.
 
-Prototype. It reads the weight image (``shared/specs/weight_image.md``) rather than a
+The bit-exact reference for the board, kept out of the runtime package (which does no RNN
+math in software). It reads the weight image (``shared/specs/weight_image.md``) rather than a
 checkpoint, so its integers are exactly what the fabric holds, and runs the LSTM with the
 fabric's integer arithmetic under one of two settings:
 
@@ -75,7 +76,7 @@ def read_ints(mem: str | Path) -> dict:
 
 
 def float_npz(ints: dict) -> dict[str, np.ndarray]:
-    """The image's weights as the float stand-ins take them (``export_npz.py``'s arrays):
+    """The image's weights as the float stand-ins take them (``standin.Lstm``'s arrays):
     the 6-bit model in float, what decode.ipynb runs in torch."""
     lf, pf = ints["m"]["lstm_frac"], ints["m"]["proj_frac"]
     npz = {}

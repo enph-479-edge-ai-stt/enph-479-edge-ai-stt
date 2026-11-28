@@ -11,6 +11,4 @@ Pins what training's feature extraction (`training/src/training/features/fbank.p
 
 The tests are `training/tests/test_features_golden.py` (training's code still writes this case; skips without torch, so not on CI) and `runtime/tests/test_features.py` (the numpy port matches it; on CI). Features must match to 1e-4. The int8 frames must match exactly, except a value within 1e-3 of a rounding tie may land one step either way: training computes in float32 and the port in float64. On this clip that is 1 of 42,804 values.
 
-To see the case and what each test compares on it, run `runtime/prototype/show_features_golden.py` (see `runtime/prototype/README.md`).
-
 After any change to the features, regenerate the case with `python -m training.features.golden` (in `training/`, with torch and torchaudio) and update the numpy port until its test passes.
