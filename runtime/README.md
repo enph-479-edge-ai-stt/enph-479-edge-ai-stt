@@ -34,6 +34,20 @@ sudo /usr/local/share/pynq-venv/bin/python3 -c "import runtime.transcribe; print
 - The checkout has to have LF line endings: `build.sh` fails with `set: pipefail: invalid option name` if it was copied over from a Windows working tree.
 - An update is a `git pull`, plus a rebuild of `beam_cpp` when `shared/cpp/` changes and of the job loop when `runtime/cpp/` changes. **Rerunning Kria-PYNQ's `install.sh` recreates the venv**, which drops `stt.pth` and `soundfile` along with the `.pth` fix below, so redo them.
 
+## Board setup: the word LM as a KenLM binary
+
+`beam_cpp.WordLM` takes OpenSLR's ARPA file (`3-gram.arpa.gz`) or a KenLM binary of it, with the same scores. The binary loads in half the time from the SD card (102 s for the whole `Transcriber` against 206 s, 2026-11-28), and in about 3 s once its pages are in the page cache from an earlier load. The ARPA is parsed again every time. It is also mapped from its file, where the ARPA is parsed into about 1.8 GB of the process's own memory, so the kernel can drop its pages under pressure instead of killing the process. `build_binary` isn't in the pip package, so link it once against the kenlm objects `shared/cpp/build.sh` compiled, then build the binary with nothing else running (6 minutes, 1.8 GB):
+
+```bash
+K=~/stt-proto/kenlm-src/kenlm-0.3.0   # the kenlm source build.sh was given
+g++ -std=c++11 -O3 -DNDEBUG -DKENLM_MAX_ORDER=6 -DHAVE_ZLIB -DHAVE_CLOCKGETTIME -I$K \
+    $K/lm/build_binary_main.cc ~/stt-repo/shared/cpp/build/*.o -lz -lrt -o ~/kenlm-bin/build_binary
+cd ~/stt-proto/data && ~/kenlm-bin/build_binary probing 3-gram.arpa.gz 3-gram.probing.bin
+```
+
+- Keep the vocab in it (no `-v`): the search reads the word list from the model for its out-of-vocab check.
+- Don't pass `-w mmap` on the SD card: the probing table then writes all over a 1.8 GB file, and it was at 3% after 10 minutes. The default builds in memory and writes once.
+
 ## Board setup: the PYNQ venv's environment
 
 Anything that talks to the fabric runs in Kria-PYNQ's venv, `/usr/local/share/pynq-venv` (PYNQ 3.0.1). PYNQ depends on two things that Kria-PYNQ only sets up in `/etc/profile.d/pynq_venv.sh`, which only login shells run. So `ssh kv260 '<cmd>'`, `sudo python3` (sudo resets the environment and `PATH`), cron and systemd services all start without them. JupyterLab and interactive SSH logins were fine, which is why this hid until 2026-11-14.

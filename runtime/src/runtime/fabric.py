@@ -28,11 +28,8 @@ import numpy as np
 from pynq import Overlay, allocate
 
 from runtime import _jobs
+from runtime._jobs import JOB_CLEAR_AM, JOB_CLEAR_BEAM, LOAD_ADDR, LOAD_COUNT, LOAD_TARGET, STATUS
 from runtime.weights import AM_BASE, Load, cm_base, read_image, repack
-
-STATUS = 0x10
-LOAD_TARGET, LOAD_ADDR, LOAD_COUNT = 0x14, 0x18, 0x1C
-JOB_CLEAR_AM, JOB_CLEAR_BEAM = 2, 3  # the jobs' other registers are in cpp/jobs.cpp
 
 
 class Fabric:

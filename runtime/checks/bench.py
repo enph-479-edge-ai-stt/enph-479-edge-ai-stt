@@ -89,14 +89,14 @@ def main() -> None:
         t4 = time.perf_counter()
         logp = log_softmax(logits)
         t5 = time.perf_counter()
-        cm.standin_s = 0.0
+        cm.seconds = 0.0
         cm.steps = cm.calls = 0
         hyp = beam_cpp.beam_search(logp, cfg, cm, wlm)[0][0]
         t6 = time.perf_counter()
         t["read"], t["features"], t["int8"] = t1 - t0, t2 - t1, t3 - t2
         t["am_standin"], t["log_softmax"] = t4 - t3, t5 - t4
-        t["cm_standin"] = cm.standin_s
-        t["search_arm"] = t6 - t5 - cm.standin_s  # includes the CM's log-softmax and KenLM
+        t["cm_standin"] = cm.seconds
+        t["search_arm"] = t6 - t5 - cm.seconds  # includes the CM's log-softmax and KenLM
         dur = len(wav) / 16_000
         greedy = vocab.collapse(logp.argmax(-1))
         rows.append(

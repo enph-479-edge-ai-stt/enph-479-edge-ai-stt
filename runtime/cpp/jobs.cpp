@@ -176,6 +176,13 @@ class Jobs {
 
 PYBIND11_MODULE(_jobs, m) {
   m.doc() = "The fabric's job loop: AM frames and char-LM steps without Python per job.";
+  // The register map, for fabric.py's weight loads, so it is written down once.
+  m.attr("STATUS") = STATUS;
+  m.attr("LOAD_TARGET") = LOAD_TARGET;
+  m.attr("LOAD_ADDR") = LOAD_ADDR;
+  m.attr("LOAD_COUNT") = LOAD_COUNT;
+  m.attr("JOB_CLEAR_AM") = JOB_CLEAR_AM;
+  m.attr("JOB_CLEAR_BEAM") = JOB_CLEAR_BEAM;
   py::class_<Jobs>(m, "Jobs")
       .def(py::init<const py::buffer&, const py::buffer&, const py::buffer&, uint64_t,
                     const py::buffer&, uint64_t>(),

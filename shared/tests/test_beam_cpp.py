@@ -15,10 +15,20 @@ import pytest
 
 beam_cpp = pytest.importorskip("shared.decode.beam_cpp")
 
+from shared import vocab  # noqa: E402
 from shared.decode.beam import Config, beam_search  # noqa: E402
 from shared.decode.golden import GOLDEN_DIR, TableCharLM  # noqa: E402
 
 CASE = json.loads((GOLDEN_DIR / "case.json").read_text(encoding="utf-8"))
+
+
+def test_its_vocab_is_shared_vocab():
+    """The C++ search's copy of the vocab, which it can't import."""
+    assert len(beam_cpp.CHARS) == vocab.VOCAB_SIZE
+    assert (beam_cpp.BLANK_IDX, beam_cpp.EOS_IDX) == (vocab.BLANK_IDX, vocab.EOS_IDX)
+    chars = range(beam_cpp.FIRST_CHAR, beam_cpp.LAST_CHAR + 1)
+    assert [beam_cpp.CHARS[c] for c in chars] == [vocab.CHARS[c] for c in chars]
+    assert set(range(vocab.VOCAB_SIZE)) - set(chars) == {vocab.BLANK_IDX, vocab.EOS_IDX}
 
 
 @pytest.mark.parametrize("case", CASE["cases"], ids=lambda c: c["name"])

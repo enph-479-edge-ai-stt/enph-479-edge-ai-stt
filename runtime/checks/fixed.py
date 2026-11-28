@@ -12,14 +12,12 @@ stand-ins' interfaces, so ``bench.py`` runs them in place of the float ones.
 
 from __future__ import annotations
 
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from shared import vocab
-from shared.decode.beam import log_softmax
-from shared.weight_image import H_FRAC, PASSES
+from shared.weight_image import BIAS_BITS, H_FRAC, WEIGHT_BITS, Pass, passes
+from standin import BatchedCharLM
 
 from runtime.models import SCORE_FRAC
 from runtime.weights import read_image
@@ -37,26 +35,24 @@ def read_ints(mem: str | Path) -> dict:
     nn.LSTM gate order, ``proj_w`` ``[V, H]``, ``proj_b`` ``[V]``, and the manifest."""
     image, m = read_image(mem)
     hidden, n_out = m["n_hidden"], m["n_out"]
-    r, layers = 0, []
+    per_row = hidden * WEIGHT_BITS // BIAS_BITS  # biases per bias row, H/4 per array
+    *lstm, out = passes(m)
 
-    def take_pass(n_x: int) -> tuple[np.ndarray, np.ndarray]:
-        nonlocal r
-        b = _fields(image[r : r + 4], 24, hidden // 2)  # [4, H/2]: H/4 per array per row
-        b = np.stack([b[:, : hidden // 4].ravel(), b[:, hidden // 4 :].ravel()])  # [2, H]
-        w = _fields(image[r + 4 : r + 4 + n_x + hidden], 6, 2 * hidden)  # [inputs, 2H]
-        r += 4 + n_x + hidden
+    def take(p: Pass) -> tuple[np.ndarray, np.ndarray]:
+        """A pass's weights ``[2, H, inputs]`` and biases ``[2, H]``, PE array 0 then 1."""
+        b = _fields(image[p.row : p.weight_row], BIAS_BITS, 2 * per_row)
+        b = np.stack([b[:, :per_row].ravel(), b[:, per_row:].ravel()])
+        w = _fields(image[p.weight_row : p.end], WEIGHT_BITS, 2 * hidden)  # [inputs, 2H]
         return w.T.reshape(2, hidden, -1), b
 
-    for layer in range(m["n_layers"]):
-        n_x = m["n_in"] if layer == 0 else hidden
-        w = np.empty((4, hidden, n_x + hidden), np.int64)
+    layers = []
+    for n in range(m["n_layers"]):
+        w = np.empty((4, hidden, lstm[2 * n].n_inputs), np.int64)
         b = np.empty((4, hidden), np.int64)
-        for gates in PASSES:
-            wp, bp = take_pass(n_x)
-            w[list(gates)], b[list(gates)] = wp, bp
-        layers.append({"w": w.reshape(4 * hidden, -1), "b": b.ravel(), "n_x": n_x})
-    wp, bp = take_pass(0)  # the output layer: its biases, then one row per top-layer h
-    assert r == len(image)
+        for p in lstm[2 * n : 2 * n + 2]:
+            w[list(p.gates)], b[list(p.gates)] = take(p)
+        layers.append({"w": w.reshape(4 * hidden, -1), "b": b.ravel(), "n_x": lstm[2 * n].n_x})
+    wp, bp = take(out)  # the output layer: its biases, then one row per top-layer h
     return {"layers": layers, "proj_w": wp[0, :n_out], "proj_b": bp[0, :n_out], "m": m}
 
 
@@ -194,15 +190,11 @@ class IntAcousticModel(_IntLstm):
         return self.out(seq)
 
 
-class IntCharModel(_IntLstm):
-    """The CM as the beam search's ``CharLM`` (``standin.CharModel``'s interface), as the
-    fabric computes it. A prefix's state is its integer ``(h, c)`` ``[layers, H]``."""
+class IntCharModel(_IntLstm, BatchedCharLM):
+    """The CM as the beam search's ``CharLM``, as the fabric computes it: a prefix's state is
+    its integer ``(h, c)`` ``[layers, H]``."""
 
-    def __init__(self, ints: dict, arith) -> None:
-        """Zero the counters ``bench.py`` reads."""
-        super().__init__(ints, arith)
-        self.standin_s = 0.0
-        self.steps = self.calls = 0
+    state_dtype = np.int64
 
     def _forward(self, chars: list[int], h: np.ndarray, c: np.ndarray):
         """One batched step: ``h``, ``c`` ``[layers, N, H]`` -> logits ``[N, V]``, new states."""
@@ -213,22 +205,3 @@ class IntCharModel(_IntLstm):
                 x = _matmul(h_new[n - 1], self.w_x[n].T.astype(np.float64))
             h_new[n], c_new[n] = self._layer(x + self.b[n], h[n], c[n], n)
         return self.out(h_new[-1]), h_new, c_new
-
-    def start(self):
-        """Feed EOS from the zero state, as at a sentence boundary in training."""
-        zeros = np.zeros((self.n_layers, 1, self.hidden), np.int64)
-        logits, h, c = self._forward([vocab.EOS_IDX], zeros, zeros)
-        return (h[:, 0], c[:, 0]), log_softmax(logits)[0]
-
-    def step(self, states, chars):
-        """Feed ``chars[n]`` to ``states[n]``, all in one batch."""
-        t0 = time.perf_counter()
-        h = np.stack([s[0] for s in states], axis=1)
-        c = np.stack([s[1] for s in states], axis=1)
-        logits, h, c = self._forward(chars, h, c)
-        new = [(h[:, k], c[:, k]) for k in range(len(chars))]
-        self.standin_s += time.perf_counter() - t0
-        self.steps += len(chars)
-        self.calls += 1
-        return new, log_softmax(logits)
-

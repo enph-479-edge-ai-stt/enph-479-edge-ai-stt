@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from shared.weight_image import BIAS_BITS, WEIGHT_BITS
+from shared.weight_image import BIAS_BITS, WEIGHT_BITS, image_rows, passes
 
 # LOAD_TARGET values (fabric_interface.md).
 T_WEIGHT = 1
@@ -52,7 +52,7 @@ AM_BASE = Base(weight_row=0, layer=0, out_weight_row=0, out_bias_row=0)
 def cm_base(am: dict) -> Base:
     """The CM's rows start where the AM's (manifest ``am``) end."""
     return Base(
-        weight_row=_lstm_weight_rows(am),
+        weight_row=sum(p.n_inputs for p in passes(am) if p.gates),
         layer=am["n_layers"],
         out_weight_row=am["n_hidden"],
         out_bias_row=1,
@@ -72,30 +72,26 @@ def read_image(mem: str | Path) -> tuple[np.ndarray, dict]:
 
 def repack(image: np.ndarray, manifest: dict, base: Base) -> list[Load]:
     """The four loads that put one model's image where the controller reads it."""
-    hidden, n_in, n_layers = manifest["n_hidden"], manifest["n_in"], manifest["n_layers"]
-    bias_rows = BIAS_BITS // WEIGHT_BITS  # a pass's biases fill 4 rows of the weight width
+    if image.shape[0] != image_rows(manifest):
+        raise ValueError(
+            f"image has {image.shape[0]} rows, the manifest's model needs {image_rows(manifest)}"
+        )
     half = image.shape[1] // 2  # words per PE array in an image row
+    *lstm, out = passes(manifest)
 
     weights, biases = [], []
-    r = 0
-    for layer in range(n_layers):
-        n_x = n_in if layer == 0 else hidden
-        for _ in range(2):  # passes
-            b = image[r : r + bias_rows]
-            # A bias row holds a slice of each array's biases, array 0 in its low half.
-            # The fabric's bias row is all of array 0's, then all of array 1's.
-            biases.append(np.concatenate([b[:, :half].ravel(), b[:, half:].ravel()]))
-            weights.append(image[r + bias_rows : r + bias_rows + n_x + hidden])
-            r += bias_rows + n_x + hidden
+    for p in lstm:
+        b = image[p.row : p.weight_row]
+        # A bias row holds a slice of each array's biases, array 0 in its low half.
+        # The fabric's bias row is all of array 0's, then all of array 1's.
+        biases.append(np.concatenate([b[:, :half].ravel(), b[:, half:].ravel()]))
+        weights.append(image[p.weight_row : p.end])
     # Output layer: its n_out PEs are the first of array 0, the low bits of each row (and
     # of array 0's biases, joined across the pass's bias rows as above).
     out_weight_words = -(-manifest["n_out"] * WEIGHT_BITS // 32)
     out_bias_words = -(-manifest["n_out"] * BIAS_BITS // 32)
-    out_bias = image[r : r + bias_rows, :half].ravel()[:out_bias_words]
-    out_weights = image[r + bias_rows : r + bias_rows + hidden, :out_weight_words]
-    r += bias_rows + hidden
-    if r != image.shape[0]:
-        raise ValueError(f"image has {image.shape[0]} rows, the manifest's model needs {r}")
+    out_bias = image[out.row : out.weight_row, :half].ravel()[:out_bias_words]
+    out_weights = image[out.weight_row : out.end, :out_weight_words]
 
     def load(target: int, addr: int, rows: list[np.ndarray] | np.ndarray) -> Load:
         rows = np.concatenate(rows) if isinstance(rows, list) else rows
@@ -112,7 +108,3 @@ def repack(image: np.ndarray, manifest: dict, base: Base) -> list[Load]:
 
 def _words_per_row(hidden: int) -> int:
     return 2 * hidden * WEIGHT_BITS // 32
-
-
-def _lstm_weight_rows(m: dict) -> int:
-    return 2 * (m["n_in"] + m["n_hidden"]) + (m["n_layers"] - 1) * 4 * m["n_hidden"]
