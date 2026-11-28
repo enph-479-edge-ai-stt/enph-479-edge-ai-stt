@@ -14,60 +14,69 @@
 #include <pybind11/stl.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <memory>
 #include <numeric>
-#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "lm/enumerate_vocab.hh"
 #include "lm/model.hh"
-#include "util/file_piece.hh"
 
 namespace py = pybind11;
 
 namespace {
 
 constexpr double NEG_INF = -std::numeric_limits<double>::infinity();
-// shared/vocab.py: blank, A-Z, space, apostrophe, EOS.
+// shared/vocab.py: blank, A-Z, space, apostrophe, EOS. The blank and EOS aren't characters,
+// so they are placeholders here. tests/test_beam_cpp.py holds this to vocab.py.
+constexpr char CHARS[] = "_ABCDEFGHIJKLMNOPQRSTUVWXYZ '$";
 constexpr int BLANK_IDX = 0;
 constexpr int EOS_IDX = 29;
 constexpr int FIRST_CHAR = 1, LAST_CHAR = 28;  // what a prefix can be extended by
-constexpr char CHARS[] = "_ABCDEFGHIJKLMNOPQRSTUVWXYZ '";
 constexpr char SPACE = ' ';
 constexpr double OOV_PENALTY = -10.0;  // log10, as in wlm.py
 const double LN10 = std::log(10.0);
 
-int char_index(char ch) { return ch == SPACE ? 27 : ch == '\'' ? 28 : ch - 'A' + 1; }
-
-// The words of an ARPA file (its 1-grams, without <s>, </s>, <unk>), sorted: wlm._unigrams.
-std::vector<std::string> unigrams(const std::string& arpa) {
-  util::FilePiece f(arpa.c_str());
-  StringPiece line;
-  while (f.ReadLineOrEOF(line) &&
-         std::string_view(line.data(), line.size()).rfind("\\1-grams:", 0) != 0) {
-  }
-  std::vector<std::string> words;
-  while (f.ReadLineOrEOF(line)) {
-    std::istringstream fields(std::string(line.data(), line.size()));
-    std::string logp, word;
-    if (!(fields >> logp)) break;
-    fields >> word;
-    if (word[0] != '<') words.push_back(word);
-  }
-  std::sort(words.begin(), words.end());
-  return words;
+// A character's vocab index, the inverse of CHARS over FIRST_CHAR..LAST_CHAR.
+int char_index(char ch) {
+  static const auto table = [] {
+    std::array<int, 256> t{};
+    for (int c = FIRST_CHAR; c <= LAST_CHAR; ++c) t[static_cast<unsigned char>(CHARS[c])] = c;
+    return t;
+  }();
+  return table[static_cast<unsigned char>(ch)];
 }
 
-// wlm.KenLM: an ARPA model scoring one word at a time, in natural log.
+// The model's words as KenLM loads them (without <s>, </s>, <unk>), sorted: wlm._unigrams.
+// It reports them from an ARPA file and from a binary one built with its vocab (the default).
+class Words : public lm::EnumerateVocab {
+ public:
+  void Add(lm::WordIndex, const StringPiece& str) override {
+    if (str.size() && str.data()[0] != '<') words.emplace_back(str.data(), str.size());
+  }
+  std::vector<std::string> words;
+};
+
+std::unique_ptr<lm::base::Model> load(const std::string& path, Words* words) {
+  lm::ngram::Config config;
+  config.enumerate_vocab = words;
+  std::unique_ptr<lm::base::Model> model(lm::ngram::LoadVirtual(path.c_str(), config));
+  std::sort(words->words.begin(), words->words.end());
+  if (words->words.empty()) throw std::runtime_error(path + ": no vocab (a binary built with -v?)");
+  return model;
+}
+
+// wlm.KenLM: an ARPA or KenLM binary model scoring one word at a time, in natural log.
 class WordLM {
  public:
-  explicit WordLM(const std::string& arpa)
-      : model_(lm::ngram::LoadVirtual(arpa.c_str())), words_(unigrams(arpa)) {}
+  explicit WordLM(const std::string& path) : model_(load(path, &words_)) {}
 
   lm::ngram::State start() const {
     lm::ngram::State s;
@@ -89,15 +98,16 @@ class WordLM {
   }
 
   bool is_prefix(const std::string& text) const {
-    auto it = std::lower_bound(words_.begin(), words_.end(), text);
-    return it != words_.end() && it->compare(0, text.size(), text) == 0;
+    const std::vector<std::string>& w = words_.words;
+    auto it = std::lower_bound(w.begin(), w.end(), text);
+    return it != w.end() && it->compare(0, text.size(), text) == 0;
   }
 
   double oov_penalty() const { return OOV_PENALTY * LN10; }
 
  private:
+  Words words_;  // before model_, which load() fills it while building
   std::unique_ptr<lm::base::Model> model_;
-  std::vector<std::string> words_;
 };
 
 struct Config {
@@ -307,6 +317,12 @@ std::vector<std::pair<std::string, double>> beam_search(
 
 PYBIND11_MODULE(beam_cpp, m) {
   m.doc() = "C++ port of shared.decode.beam.beam_search and the KenLM adapter in wlm.py.";
+  // Its copy of the vocab, for the test that holds it to shared/vocab.py.
+  m.attr("CHARS") = std::string(CHARS);
+  m.attr("BLANK_IDX") = BLANK_IDX;
+  m.attr("EOS_IDX") = EOS_IDX;
+  m.attr("FIRST_CHAR") = FIRST_CHAR;
+  m.attr("LAST_CHAR") = LAST_CHAR;
   py::class_<WordLM>(m, "WordLM")
       .def(py::init<const std::string&>(), py::arg("arpa"));
   m.def("beam_search", &beam_search, py::arg("logp"), py::arg("cfg"),

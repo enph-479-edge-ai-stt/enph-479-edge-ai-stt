@@ -62,19 +62,48 @@ class AcousticModel(Lstm):
         return seq @ self.proj_w_t + self.proj_b
 
 
-class CharModel(Lstm):
-    """The CM as the beam search's ``CharLM``, one ``(h, c)`` ``[layers, H]`` per prefix.
+class BatchedCharLM:
+    """A numpy CM as the beam search's ``CharLM``, one ``(h, c)`` ``[layers, H]`` per prefix.
 
-    ``standin_s`` adds up the time ``step`` spends in the LSTM (the fabric's share, not the
-    log-softmax after it), so the search's ARM time can be separated from it. ``steps``
-    counts prefixes stepped and ``calls`` batched steps.
+    Subclasses give ``_forward``, ``n_layers``, ``hidden`` and the states' ``state_dtype``.
+    ``seconds`` adds up the time ``step`` spends in the LSTM (the fabric's share, not the
+    log-softmax after it), as ``runtime.models.FabricCharModel`` counts it, so the search's ARM
+    time can be separated from it. ``steps`` counts prefixes stepped and ``calls`` batched steps.
     """
 
-    def __init__(self, npz: dict[str, np.ndarray]) -> None:
-        """Take the arrays ``fixed.float_npz`` makes and zero the counters."""
-        super().__init__(npz)
-        self.standin_s = 0.0
-        self.steps = self.calls = 0
+    state_dtype: type
+    seconds = 0.0
+    steps = calls = 0
+
+    def start(self) -> tuple[tuple[np.ndarray, np.ndarray], np.ndarray]:
+        """Feed EOS from the zero state, as at a sentence boundary in training."""
+        zeros = np.zeros((self.n_layers, 1, self.hidden), self.state_dtype)
+        logits, h, c = self._forward([vocab.EOS_IDX], zeros, zeros)
+        return (h[:, 0], c[:, 0]), log_softmax(logits)[0]
+
+    def step(
+        self, states: list[tuple[np.ndarray, np.ndarray]], chars: list[int]
+    ) -> tuple[list[tuple[np.ndarray, np.ndarray]], np.ndarray]:
+        """Feed ``chars[n]`` to ``states[n]``, all in one batch.
+
+        Gathering and splitting the states counts as the model's time: on the board they stay
+        in the fabric's slots.
+        """
+        t0 = time.perf_counter()
+        h = np.stack([s[0] for s in states], axis=1)
+        c = np.stack([s[1] for s in states], axis=1)
+        logits, h, c = self._forward(chars, h, c)
+        new = [(h[:, k], c[:, k]) for k in range(len(chars))]
+        self.seconds += time.perf_counter() - t0
+        self.steps += len(chars)
+        self.calls += 1
+        return new, log_softmax(logits)
+
+
+class CharModel(Lstm, BatchedCharLM):
+    """The CM in float."""
+
+    state_dtype = np.float32
 
     def _forward(
         self, chars: list[int], h: np.ndarray, c: np.ndarray
@@ -87,27 +116,3 @@ class CharModel(Lstm):
                 x = h_new[n - 1] @ self.w_ih[n].T
             h_new[n], c_new[n] = _cell(x + h[n] @ self.w_hh_t[n] + self.b[n], c[n])
         return h_new[-1] @ self.proj_w_t + self.proj_b, h_new, c_new
-
-    def start(self) -> tuple[tuple[np.ndarray, np.ndarray], np.ndarray]:
-        """Feed EOS from the zero state, as at a sentence boundary in training."""
-        zeros = np.zeros((self.n_layers, 1, self.hidden), np.float32)
-        logits, h, c = self._forward([vocab.EOS_IDX], zeros, zeros)
-        return (h[:, 0], c[:, 0]), log_softmax(logits)[0]
-
-    def step(
-        self, states: list[tuple[np.ndarray, np.ndarray]], chars: list[int]
-    ) -> tuple[list[tuple[np.ndarray, np.ndarray]], np.ndarray]:
-        """Feed ``chars[n]`` to ``states[n]``, all in one batch.
-
-        Gathering and splitting the states counts as stand-in time: on the board they stay
-        in the fabric's slots.
-        """
-        t0 = time.perf_counter()
-        h = np.stack([s[0] for s in states], axis=1)
-        c = np.stack([s[1] for s in states], axis=1)
-        logits, h, c = self._forward(chars, h, c)
-        new = [(h[:, k], c[:, k]) for k in range(len(chars))]
-        self.standin_s += time.perf_counter() - t0
-        self.steps += len(chars)
-        self.calls += 1
-        return new, log_softmax(logits)

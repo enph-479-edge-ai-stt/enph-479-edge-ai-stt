@@ -19,7 +19,7 @@ from pathlib import Path
 
 import torch
 
-from shared.weight_image import BIAS_BITS, H_FRAC, PASSES, WEIGHT_BITS
+from shared.weight_image import BIAS_BITS, H_FRAC, WEIGHT_BITS, passes
 from training.lstm.model import LstmNet
 
 
@@ -64,23 +64,6 @@ def export(model: LstmNet, out_dir: str | Path, name: str, **extra: object) -> N
     """
     sd = {k: v.cpu() for k, v in model.state_dict().items()}
     hidden, n_out = model.lstm.hidden_size, model.proj.out_features
-    rows: list[list[int]] = []
-    for layer in range(model.lstm.num_layers):
-        # [4H, n_in + H]: the x-phase inputs, then the h-phase ones. The fabric has one
-        # bias per gate where nn.LSTM has two, so they add.
-        w = torch.cat([sd[f"lstm.weight_ih_l{layer}"], sd[f"lstm.weight_hh_l{layer}"]], dim=1)
-        b = sd[f"lstm.bias_ih_l{layer}"] + sd[f"lstm.bias_hh_l{layer}"]
-        w = _integers(w, model.lstm_frac).view(4, hidden, -1)
-        b = torch.round(b * 2 ** (model.lstm_frac + H_FRAC)).long().view(4, hidden)
-        for gates in PASSES:
-            rows += _pass_rows(w[list(gates)], b[list(gates)])
-    # The output layer runs on the first n_out PEs of array 0; every other PE gets zeros.
-    w = torch.zeros(2, hidden, hidden, dtype=torch.long)
-    b = torch.zeros(2, hidden, dtype=torch.long)
-    w[0, :n_out] = _integers(sd["proj.weight"], model.proj_frac)
-    b[0, :n_out] = torch.round(sd["proj.bias"] * 2 ** (model.proj_frac + H_FRAC)).long()
-    rows += _pass_rows(w, b)
-
     manifest = {
         "n_in": model.lstm.input_size,
         "n_hidden": hidden,
@@ -89,9 +72,30 @@ def export(model: LstmNet, out_dir: str | Path, name: str, **extra: object) -> N
         "x_frac": model.x_frac,
         "lstm_frac": model.lstm_frac,
         "proj_frac": model.proj_frac,
-        "rows": len(rows),
-        **extra,
     }
+    layers = []
+    for layer in range(model.lstm.num_layers):
+        # [4H, n_in + H]: the x-phase inputs, then the h-phase ones. The fabric has one
+        # bias per gate where nn.LSTM has two, so they add.
+        w = torch.cat([sd[f"lstm.weight_ih_l{layer}"], sd[f"lstm.weight_hh_l{layer}"]], dim=1)
+        b = sd[f"lstm.bias_ih_l{layer}"] + sd[f"lstm.bias_hh_l{layer}"]
+        w = _integers(w, model.lstm_frac).view(4, hidden, -1)
+        b = torch.round(b * 2 ** (model.lstm_frac + H_FRAC)).long().view(4, hidden)
+        layers.append((w, b))
+    # The output layer runs on the first n_out PEs of array 0; every other PE gets zeros.
+    w = torch.zeros(2, hidden, hidden, dtype=torch.long)
+    b = torch.zeros(2, hidden, dtype=torch.long)
+    w[0, :n_out] = _integers(sd["proj.weight"], model.proj_frac)
+    b[0, :n_out] = torch.round(sd["proj.bias"] * 2 ** (model.proj_frac + H_FRAC)).long()
+
+    rows: list[list[int]] = []
+    for p in passes(manifest):
+        if p.gates is None:
+            rows += _pass_rows(w, b)
+        else:
+            lw, lb = layers[p.layer]
+            rows += _pass_rows(lw[list(p.gates)], lb[list(p.gates)])
+    manifest = {**manifest, "rows": len(rows), **extra}
     out_dir = Path(out_dir)
     image = "".join(f"{word:08x}\n" for row in rows for word in row)
     (out_dir / f"{name}_fabric.mem").write_text(image, encoding="utf-8")
