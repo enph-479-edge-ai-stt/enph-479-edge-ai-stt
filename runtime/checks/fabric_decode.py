@@ -1,13 +1,13 @@
 r"""The 500-clip check of ``runtime.transcribe``: every transcript against a ``bench.py`` run.
 
-Prototype, two steps. ``run`` transcribes decode.ipynb's test-clean utterances from their
-FLACs with ``runtime.transcribe.Transcriber`` (root, PYNQ's venv). ``score`` runs in the
-prototype venv (jiwer) and compares with a ``bench.py`` run, by default decode run 4's
-setup (AM run 3, unpruned trigram, gamma 1.0). From this folder:
+Two steps. ``run`` transcribes decode.ipynb's test-clean utterances from their FLACs with
+``runtime.transcribe.Transcriber`` (root, PYNQ's venv). ``score`` runs in the checks' venv
+(jiwer) and compares with a ``bench.py --fabric`` run on the same images and settings,
+whose transcripts the fabric has to equal. From this folder:
 
     sudo /usr/local/share/pynq-venv/bin/python3 fabric_decode.py run \
-        ~/sr_accel/srcdst/sr_accel.bit ~/sr_accel/weights ~/stt-proto/data/3-gram.arpa.gz \
-        ~/stt-proto/data/LibriSpeech out.json --am-scores scores500-am.npz
+        ~/sr_accel/c100/sr_accel.bit ~/sr_accel/weights-run4 ~/stt-proto/data/3-gram.arpa.gz \
+        ~/stt-proto/data/LibriSpeech out.json --gamma 2.0
     ~/stt-proto/venv/bin/python fabric_decode.py score out.json ref.json
 
 Under sudo ``~`` is root's home, so give the paths in full.
@@ -19,22 +19,21 @@ import argparse
 import json
 import sys
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
-import numpy as np
+from shared.librispeech import DEV_CLEAN_UTTS, decode_split, list_utterances
 
 
 def run(args: argparse.Namespace) -> None:
     """Transcribe the utterances on the fabric, save the transcripts and times."""
-    from bench import eval_sample, list_utterances
+    from runtime.transcribe import DECODE_RUN_4, Transcriber
 
-    from runtime.transcribe import Transcriber
-
-    items = eval_sample(list_utterances(args.librispeech / "test-clean"))[: args.n]
-    want_am = np.load(args.am_scores) if args.am_scores else None
+    test = list_utterances(args.librispeech / "test-clean")
+    items = decode_split(DEV_CLEAN_UTTS, test)[1][: args.n]
+    cfg = DECODE_RUN_4 if args.gamma is None else replace(DECODE_RUN_4, gamma=args.gamma)
     t0 = time.perf_counter()
-    tr = Transcriber(args.bitfile, args.images, args.arpa)
+    tr = Transcriber(args.bitfile, args.images, args.arpa, cfg)
     print(f"fabric, weights and word LM loaded in {time.perf_counter() - t0:.1f} s", flush=True)
 
     rows = []
@@ -42,17 +41,14 @@ def run(args: argparse.Namespace) -> None:
         utt = flac.stem
         r = tr.transcribe_file(flac)
         s = r.seconds
-        am_bad = None if want_am is None else int((r.scores != want_am[utt]).any(-1).sum())
         rows.append({"utt": utt, "frames": len(r.scores), "features_s": s["features"],
                      "am_s": s["am"], "cm_s": s["cm"], "search_s": s["cm"] + s["search"],
                      "cm_steps": r.cm_steps, "peak_slots": r.peak_slots,
-                     "am_mismatched_frames": am_bad, "hyp": r.text, "greedy": r.greedy})
+                     "hyp": r.text, "greedy": r.greedy})
         print(f"[{i + 1}/{len(items)}] {utt} {len(r.scores) / 100:.1f} s | features "
               f"{s['features']:.2f}, AM {s['am']:.2f}, CM {s['cm']:.2f} s over {r.cm_steps} "
               f"steps (peak {r.peak_slots} slots), search on ARM {s['search']:.2f} s | {r.text}",
               flush=True)
-        if am_bad:
-            print(f"    AM MISMATCH: {am_bad} of {len(r.scores)} frames", flush=True)
         if tr.cm.pool.live:
             print(f"    {tr.cm.pool.live} CM slots still live after the search", flush=True)
         if (i + 1) % 25 == 0 or i + 1 == len(items):
@@ -83,9 +79,6 @@ def score(args: argparse.Namespace) -> None:
         if not ok:
             want = ref_rows[r["utt"]][2]
             print(f"    {r['utt']}\n      fabric: {r['hyp']}\n      ref:    {want}")
-    bad_am = [r["utt"] for r in rows if r["am_mismatched_frames"]]
-    if rows[0]["am_mismatched_frames"] is not None:
-        print(f"  AM scores equal to the saved ones: {len(rows) - len(bad_am)}/{len(rows)}")
     feats = sum(r.get("features_s", 0.0) for r in rows)
     am = sum(r["am_s"] for r in rows)
     cm = sum(r["cm_s"] for r in rows)
@@ -108,8 +101,8 @@ def main() -> None:
     s.add_argument("arpa", type=Path, help="e.g. 3-gram.arpa.gz")
     s.add_argument("librispeech", type=Path, help="the folder holding test-clean/")
     s.add_argument("out", type=Path)
-    s.add_argument("--am-scores", type=Path, help="check every AM frame against these")
     s.add_argument("--n", type=int, default=500)
+    s.add_argument("--gamma", type=float, help="word bonus, if not DECODE_RUN_4's")
     s = sub.add_parser("score")
     s.add_argument("out", type=Path)
     s.add_argument("ref", type=Path, help="a bench.py run's JSON")

@@ -18,7 +18,7 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from training.lstm.export import WEIGHT_BITS
+from shared.weight_image import WEIGHT_BITS
 from training.lstm.model import LstmNet
 
 
@@ -37,7 +37,8 @@ class TrainConfig:
     device: str = "cuda" if torch.cuda.is_available() else "cpu"
 
 
-def _log(log_path: Path, msg: str) -> None:
+def log(log_path: str | Path, msg: str) -> None:
+    """Print ``msg`` and append it to ``log_path``."""
     print(msg)
     with open(log_path, "a", encoding="utf-8") as f:
         f.write(msg + "\n")
@@ -92,7 +93,7 @@ def fit(
     """
     log_path = Path(log_path)
     log_path.write_text("", encoding="utf-8")
-    _log(log_path, str(cfg))
+    log(log_path, str(cfg))
     if init_state is not None:
         model.load_state_dict(init_state)
     model.to(cfg.device)
@@ -126,7 +127,7 @@ def fit(
             loss_sum += loss.item()
             if b % cfg.log_every == 0:
                 ms_per_batch = (time.perf_counter() - t0) / b * 1e3
-                _log(
+                log(
                     log_path,
                     f"epoch {epoch} batch {b}/{n_batches} {show_loss(loss_sum / b)} "
                     f"({ms_per_batch:.0f} ms/batch)",
@@ -134,7 +135,7 @@ def fit(
         train_s = time.perf_counter() - t0
 
         result = evaluate()
-        _log(
+        log(
             log_path,
             f"[epoch {epoch}] {show_loss(loss_sum / n_batches)} | train {train_s:.0f}s, "
             f"eval {time.perf_counter() - t0 - train_s:.0f}s | {result}",

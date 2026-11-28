@@ -17,7 +17,8 @@ from torch import nn
 from torch.utils.data import ConcatDataset, DataLoader, Dataset
 
 from shared import vocab
-from training.am.dataset import LibriSpeechFeatures, collate, compute_cmvn_over, list_utterances
+from shared.librispeech import list_utterances
+from training.am.dataset import LibriSpeechFeatures, collate, compute_cmvn_over
 from training.am.model import AcousticModel
 from training.data.librispeech import download_subset
 from training.lstm import train as lstm

@@ -41,7 +41,8 @@ def test_notebook_helpers_end_to_end(tmp_path):
     pytest.importorskip("torchaudio")
     from conftest import TEXTS, write_subset
 
-    from training.am.dataset import LibriSpeechFeatures, compute_cmvn_over, list_utterances
+    from shared.librispeech import list_utterances
+    from training.am.dataset import LibriSpeechFeatures, compute_cmvn_over
     from training.am.model import AcousticModel
     from training.cm.model import CharModel
     from training.decode import run

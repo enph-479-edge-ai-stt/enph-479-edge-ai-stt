@@ -1,14 +1,14 @@
 """Numpy stand-ins for the fabric: the AM and the CM as float LSTMs with the 6-bit weights.
 
-Prototype only. At deployment the LSTMs run on the fabric (AGENTS.md: no RNN math in
-software); these stand in for it so the ARM side can be run and timed on the board
-before the fabric exists. They compute what ``decode.ipynb`` computed in torch (float
-LSTMs holding the fine-tuned 6-bit weights), so the decode results should match its run.
-Both return logits: the log-softmax is the ARM's job and is timed as ARM work.
+A check only. At deployment the LSTMs run on the fabric (AGENTS.md: no RNN math in
+software). They compute what ``decode.ipynb`` computes in torch (float LSTMs holding the
+fine-tuned 6-bit weights), so ``bench.py`` without ``--fabric`` should match its run, and
+``fixed.py``'s integer models share their interface. Both return logits: the log-softmax is
+the ARM's job and is timed as ARM work.
 
-The weights come from ``export_npz.py``: per layer ``w_ih{l}`` ``[4H, n_in]``, ``w_hh{l}``
-``[4H, H]`` and ``b{l}`` (``b_ih + b_hh``), plus ``proj_w`` and ``proj_b``. Gate order is
-``nn.LSTM``'s (i, f, g, o).
+The weights come from a weight image through ``fixed.float_npz``: per layer ``w_ih{l}``
+``[4H, n_in]``, ``w_hh{l}`` ``[4H, H]`` and ``b{l}`` (``b_ih + b_hh``), plus ``proj_w`` and
+``proj_b``. Gate order is ``nn.LSTM``'s (i, f, g, o).
 """
 
 from __future__ import annotations
@@ -16,8 +16,8 @@ from __future__ import annotations
 import time
 
 import numpy as np
-
 from shared import vocab
+from shared.decode.beam import log_softmax
 
 
 def _sigmoid(x: np.ndarray) -> np.ndarray:
@@ -30,17 +30,11 @@ def _cell(gates: np.ndarray, c: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return _sigmoid(o) * np.tanh(c), c
 
 
-def log_softmax(logits: np.ndarray) -> np.ndarray:
-    """Along the last axis. The ARM's step after either model."""
-    z = logits - logits.max(axis=-1, keepdims=True)
-    return z - np.log(np.exp(z).sum(axis=-1, keepdims=True))
-
-
 class Lstm:
     """Weights of a stacked LSTM with an output layer, in float32."""
 
     def __init__(self, npz: dict[str, np.ndarray]) -> None:
-        """Take the arrays ``export_npz.py`` wrote."""
+        """Take the arrays ``fixed.float_npz`` makes."""
         self.n_layers = sum(k.startswith("w_ih") for k in npz)
         self.w_ih = [npz[f"w_ih{n}"].astype(np.float32) for n in range(self.n_layers)]
         self.w_hh_t = [npz[f"w_hh{n}"].T.astype(np.float32).copy() for n in range(self.n_layers)]
@@ -77,7 +71,7 @@ class CharModel(Lstm):
     """
 
     def __init__(self, npz: dict[str, np.ndarray]) -> None:
-        """Take the arrays ``export_npz.py`` wrote and zero the counters."""
+        """Take the arrays ``fixed.float_npz`` makes and zero the counters."""
         super().__init__(npz)
         self.standin_s = 0.0
         self.steps = self.calls = 0

@@ -16,10 +16,10 @@ pytest.importorskip("torchaudio")
 from conftest import TEXTS, write_subset  # noqa: E402
 
 from shared import vocab  # noqa: E402
+from shared.librispeech import list_utterances  # noqa: E402
 from training.am.dataset import (  # noqa: E402
     LibriSpeechFeatures,
     collate,
-    list_utterances,
 )
 from training.am.model import AcousticModel  # noqa: E402
 from training.features import fbank  # noqa: E402

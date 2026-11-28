@@ -4,7 +4,8 @@
 32-bit hex words in the order the board streams them in, and ``<name>_fabric.json``, what
 the ARM needs to prepare the model's inputs. The layout and the fixed-point formats below
 are the contract with ``hardware/`` and ``runtime/``, specified in
-``shared/specs/weight_image.md``. Change the two together.
+``shared/specs/weight_image.md`` (its constants are ``shared.weight_image``). Change the two
+together.
 
 ``save_run`` is what a notebook ends with: both checkpoints, both logs and the image.
 """
@@ -18,16 +19,8 @@ from pathlib import Path
 
 import torch
 
+from shared.weight_image import BIAS_BITS, H_FRAC, PASSES, WEIGHT_BITS
 from training.lstm.model import LstmNet
-
-WEIGHT_BITS = 6  # signed: integers in [-31, 31]
-H_FRAC = 7  # a hidden state is its int8 * 2**-7
-BIAS_BITS = 24  # signed, at the scale of the accumulator it preloads
-
-# The fabric has two arrays of PEs, so a layer takes two passes of two gates each. Per
-# pass: the gate on PE array 0, then on PE array 1, as indices into nn.LSTM's stacking
-# order (i, f, g, o). The RTL calls g "c".
-PASSES = ((0, 1), (3, 2))
 
 
 def _integers(w: torch.Tensor, frac: int) -> torch.Tensor:

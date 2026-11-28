@@ -39,8 +39,8 @@ build-backend = "hatchling.build"
 packages = ["src/runtime"]
 
 [tool.ruff]
-# prototype/ is one-off scripts run from their own folder, not part of the package.
-extend-exclude = ["prototype"]
+# checks/ is scripts run from their own folder on the board, not part of the package.
+extend-exclude = ["checks"]
 line-length = 100
 target-version = "py310"
 

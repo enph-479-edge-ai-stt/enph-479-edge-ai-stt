@@ -1,10 +1,10 @@
 r"""Char LM forks on the fabric (SRC_BEAM, 256 slots), checked job by job against the integer model.
 
-Prototype, two steps like ``predict_one.py``:
+Two steps, ``prep`` in the checks' venv and ``run`` as root in PYNQ's:
 
     ~/stt-proto/venv/bin/python fork_test.py prep ~/sr_accel/weights forks.npz
     sudo /usr/local/share/pynq-venv/bin/python3 fork_test.py run \
-        ~/sr_accel/srcdst/sr_accel.bit ~/sr_accel/weights forks.npz
+        ~/sr_accel/c100/sr_accel.bit ~/sr_accel/weights forks.npz
 
 ``prep`` makes a list of LM jobs ``(src, dst, char)`` and each job's expected int8 scores:
 first a hand-made tree (``THE`` forks into ``THEM`` and ``THEY`` in slots 200 and 255, the
@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 from shared import vocab
 
-N_SLOTS = 256
+from runtime.models import N_SLOTS
 
 
 def _c(ch: str) -> int:

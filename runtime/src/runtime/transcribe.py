@@ -24,11 +24,12 @@ import numpy as np
 import soundfile as sf
 from shared import vocab
 from shared.decode import beam_cpp
-from shared.decode.beam import Config
+from shared.decode.beam import Config, log_softmax
+from shared.features import SAMPLE_RATE
 
 from runtime.fabric import Fabric
-from runtime.features import SAMPLE_RATE, Fbank
-from runtime.models import FabricAcousticModel, FabricCharModel, log_softmax, logits
+from runtime.features import Fbank
+from runtime.models import FabricAcousticModel, FabricCharModel, logits
 
 DECODE_RUN_4 = Config(beam=128, alpha=0.5, beta=0.5, gamma=1.0)
 
@@ -54,7 +55,7 @@ class Transcriber:
         """Load the fabric and its weights, then the word LM (minutes for the unpruned one)."""
         self.fabric = Fabric(bitfile)
         am, _ = self.fabric.load_images(images / "am_fabric.mem", images / "cm_fabric.mem")
-        self.fbank = Fbank(np.array(am["cmvn_mean"]), np.array(am["cmvn_std"]))
+        self.fbank = Fbank(np.array(am["cmvn_mean"]), np.array(am["cmvn_std"]), am["x_frac"])
         self.am = FabricAcousticModel(self.fabric)
         self.cm = FabricCharModel(self.fabric)
         self.wlm = beam_cpp.WordLM(str(arpa))
