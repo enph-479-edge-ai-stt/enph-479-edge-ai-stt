@@ -36,7 +36,7 @@ sudo /usr/local/share/pynq-venv/bin/python3 -c "import runtime.transcribe; print
 
 ## Board setup: the word LM as a KenLM binary
 
-`beam_cpp.WordLM` takes OpenSLR's ARPA file (`3-gram.arpa.gz`) or a KenLM binary of it, with the same scores. The binary loads in half the time (102 s for the whole `Transcriber` against 206 s, 2026-11-28). It is also mapped from its file, where the ARPA is parsed into about 1.8 GB of the process's own memory, so the kernel can drop its pages under pressure instead of killing the process. `build_binary` isn't in the pip package, so link it once against the kenlm objects `shared/cpp/build.sh` compiled, then build the binary with nothing else running (6 minutes, 1.8 GB):
+`beam_cpp.WordLM` takes OpenSLR's ARPA file (`3-gram.arpa.gz`) or a KenLM binary of it, with the same scores. The binary loads in half the time from the SD card (102 s for the whole `Transcriber` against 206 s, 2026-11-28), and in about 3 s once its pages are in the page cache from an earlier load. The ARPA is parsed again every time. It is also mapped from its file, where the ARPA is parsed into about 1.8 GB of the process's own memory, so the kernel can drop its pages under pressure instead of killing the process. `build_binary` isn't in the pip package, so link it once against the kenlm objects `shared/cpp/build.sh` compiled, then build the binary with nothing else running (6 minutes, 1.8 GB):
 
 ```bash
 K=~/stt-proto/kenlm-src/kenlm-0.3.0   # the kenlm source build.sh was given
