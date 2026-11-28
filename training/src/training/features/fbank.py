@@ -4,8 +4,7 @@ Not MFCCs: there is no DCT. Per 10 ms frame:
     400-sample Hamming window (zero-padded to 512) -> |FFT|^2 -> 40 mel filters
     -> log, plus one log-energy = 41 static -> delta, double-delta = 123
 
-PROVISIONAL until ``shared/specs`` is frozen. The board's numpy port has to
-reproduce these constants exactly.
+The constants are ``shared.features``, which the board's numpy port uses too.
 """
 
 from __future__ import annotations
@@ -15,15 +14,16 @@ from collections.abc import Iterable
 import torch
 import torchaudio
 
-SAMPLE_RATE = 16_000
-N_FFT = 512
-WIN_LENGTH = 400  # 25 ms
-HOP_LENGTH = 160  # 10 ms -> 100 frames/s
-N_MELS = 40
-LOG_EPS = 1e-10
-DELTA_WIN = 5  # +/-2 frames
-
-FEATURE_DIM = (N_MELS + 1) * 3  # 123; the model's input size is derived from this
+from shared.features import (
+    DELTA_WIN,
+    FEATURE_DIM,
+    HOP_LENGTH,
+    LOG_EPS,
+    N_FFT,
+    N_MELS,
+    SAMPLE_RATE,
+    WIN_LENGTH,
+)
 
 MelSpec = torchaudio.transforms.MelSpectrogram
 Deltas = torchaudio.transforms.ComputeDeltas

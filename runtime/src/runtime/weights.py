@@ -17,9 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-
-WEIGHT_BITS = 6
-BIAS_BITS = 24
+from shared.weight_image import BIAS_BITS, WEIGHT_BITS
 
 # LOAD_TARGET values (fabric_interface.md).
 T_WEIGHT = 1

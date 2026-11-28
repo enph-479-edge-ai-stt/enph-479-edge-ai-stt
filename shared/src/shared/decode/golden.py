@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 
 from shared import vocab
-from shared.decode.beam import Config, beam_search
+from shared.decode.beam import Config, beam_search, log_softmax
 
 GOLDEN_DIR = Path(__file__).resolve().parents[3] / "golden" / "decode"
 SENTENCE = "THE CAT SAT ON THE MAT"
@@ -47,11 +47,6 @@ class TableCharLM:
         return chars, [self.table[c] for c in chars]
 
 
-def _log_softmax(x: np.ndarray) -> np.ndarray:
-    x = x - x.max(-1, keepdims=True)
-    return x - np.log(np.exp(x).sum(-1, keepdims=True))
-
-
 def make_inputs(seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
     """AM log-probs ``[T, V]`` and a bigram log-prob table ``[V, V]``, rounded to 6 places.
 
@@ -69,14 +64,14 @@ def make_inputs(seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
         frames += [target, target, np.eye(v)[vocab.BLANK_IDX] * 4.0]
     logits = np.stack(frames) + rng.normal(0.0, 1.0, (len(frames), v))
     logits[:, vocab.EOS_IDX] = -10.0  # the AM never emits EOS
-    am = _log_softmax(logits)
+    am = log_softmax(logits)
 
     bigram = rng.normal(0.0, 1.0, (v, v))
     text = [vocab.EOS_IDX, *vocab.encode(SENTENCE), vocab.EOS_IDX]
     for prev, nxt in zip(text, text[1:], strict=False):
         bigram[prev, nxt] += 2.0
     bigram[:, vocab.BLANK_IDX] = -10.0  # the blank never occurs in text
-    cm = _log_softmax(bigram)
+    cm = log_softmax(bigram)
     return am.round(6), cm.round(6)
 
 

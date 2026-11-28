@@ -7,27 +7,15 @@ padded features, concatenated labels, and both length vectors.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import soundfile as sf
 import torch
 from torch.utils.data import DataLoader, Dataset
 
 from shared import vocab
+from shared.librispeech import Utterance
 from training.features import fbank
 
-Utterance = tuple[Path, str]
 Batch = tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
-
-
-def list_utterances(subset_dir: str | Path) -> list[Utterance]:
-    """(flac path, transcript) for every utterance in a LibriSpeech subset dir, sorted."""
-    items: list[Utterance] = []
-    for trans in sorted(Path(subset_dir).glob("*/*/*.trans.txt")):
-        for line in trans.read_text(encoding="utf-8").splitlines():
-            utt_id, _, text = line.partition(" ")
-            items.append((trans.parent / f"{utt_id}.flac", text))
-    return items
 
 
 class LibriSpeechFeatures(Dataset):

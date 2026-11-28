@@ -3,38 +3,26 @@
 The bit-exact reference for the board, kept out of the runtime package (which does no RNN
 math in software). It reads the weight image (``shared/specs/weight_image.md``) rather than a
 checkpoint, so its integers are exactly what the fabric holds, and runs the LSTM with the
-fabric's integer arithmetic under one of two settings:
-
-- ``RTL``: ``hardware/rtl`` as of main. The gate is accumulator bits [15:0]
-  (``ACC_LSB`` 0), its bits [7:4] index 16-entry sigmoid and tanh tables, the cell sits at
-  the scale of ``i * tanh(g)`` (2**-15, so +-1 in 16 bits), ``tanh(c)`` is indexed by cell
-  bits [11:8], ``h`` is the low byte of ``o * tanh(c)`` and a score is the output
-  accumulator's low byte. Those slices are placeholders in the RTL ("will move when
-  shared/specs pins them down").
-- ``Fmt``: formats lined up with the trained scales, each a parameter, to choose them by
-  error rate: the table's index bits and step, the cell's fractional bits, and the
-  output scores as full accumulators or an int8 slice.
+fabric's integer arithmetic in the formats ``FABRIC`` sets (``Fmt``).
 
 ``float_npz`` gives the float stand-ins (``standin.py``) the same image's weights, so every
 comparison uses the same weights. ``IntAcousticModel`` and ``IntCharModel`` have the
 stand-ins' interfaces, so ``bench.py`` runs them in place of the float ones.
-``python fixed.py --n 10`` prints the AM's greedy CER under each setting.
 """
 
 from __future__ import annotations
 
-import argparse
-import json
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 from shared import vocab
-from standin import AcousticModel, log_softmax
+from shared.decode.beam import log_softmax
+from shared.weight_image import H_FRAC, PASSES
 
-H_FRAC = 7  # h is int8 * 2**-7
-PASSES = ((0, 1), (3, 2))  # per pass: gate on PE array 0, on array 1 (nn.LSTM's i, f, g, o)
+from runtime.models import SCORE_FRAC
+from runtime.weights import read_image
 
 
 def _fields(rows: np.ndarray, width: int, n: int) -> np.ndarray:
@@ -47,11 +35,8 @@ def _fields(rows: np.ndarray, width: int, n: int) -> np.ndarray:
 def read_ints(mem: str | Path) -> dict:
     """The image's integers: per layer ``w`` ``[4H, n_x + H]`` and ``b`` ``[4H]`` in
     nn.LSTM gate order, ``proj_w`` ``[V, H]``, ``proj_b`` ``[V]``, and the manifest."""
-    mem = Path(mem)
-    m = json.loads(mem.with_suffix(".json").read_text())
+    image, m = read_image(mem)
     hidden, n_out = m["n_hidden"], m["n_out"]
-    words = np.array([int(x, 16) for x in mem.read_text().split()], dtype=np.uint32)
-    image = words.reshape(m["rows"], -1)
     r, layers = 0, []
 
     def take_pass(n_x: int) -> tuple[np.ndarray, np.ndarray]:
@@ -104,45 +89,22 @@ def _rshift(x: np.ndarray, k: int) -> np.ndarray:
     return x << -k if k <= 0 else (x + (1 << (k - 1))) >> k
 
 
-# The RTL's 16-entry tables (sigmoid_lut.v, tanh_lut.v), offset binary: zero at index 8.
-RTL_SIG = np.array([0, 0, 1, 2, 5, 12, 30, 69, 128, 186, 225, 243, 250, 253, 254, 255])
-RTL_TANH = np.array([-127] * 5 + [-126, -122, -97, 0, 97, 122, 126] + [127] * 4)
-
-
-class RTL:
-    """The arithmetic in hardware/rtl as of main, slice for slice, whatever the model's scale."""
-
-    def gates(self, acc: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """24-bit accumulators -> (sigmoid 0..255, tanh -127..127) of every lane."""
-        idx = ((_wrap(acc, 16) >> 4) & 0xF) ^ 0x8
-        return RTL_SIG[idx], RTL_TANH[idx]
-
-    def cell(self, i, f, g, c):
-        return _wrap(_wrap((f * c) >> 8, 16) + i * g, 16)
-
-    def hidden(self, o, c):
-        return _wrap(o * RTL_TANH[((c >> 8) & 0xF) ^ 0x8], 8)
-
-    def logits(self, acc: np.ndarray, out_frac: int) -> np.ndarray:
-        return _wrap(acc, 8).astype(np.float64)  # the int8 score, taken as a logit
-
-
 @dataclass
 class Fmt:
-    """Formats lined up with the trained scales.
+    """The fabric's formats, lined up with the trained scales.
 
     A gate's accumulator (2**-frac) is rounded to steps of 2**-step_log2, saturated to an
     ``index_bits`` table index, and looked up in sigmoid (u8, /256) and tanh (s8, /128)
     tables. The cell is 16-bit at 2**-c_frac and indexes the same tanh table. ``h`` is
-    ``o * tanh(c)`` (2**-15) rounded to int8 at 2**-7. Output scores are the full
-    accumulators, or with ``score_frac`` set, int8 at 2**-score_frac.
+    ``o * tanh(c)`` (2**-15) rounded to int8 at 2**-7. Output scores are int8 at
+    2**-score_frac.
     """
 
     frac: int
-    index_bits: int = 8
-    step_log2: int = 5  # 8 bits at 2**-5: the table spans +-4
-    c_frac: int = 11  # +-16 in 16 bits
-    score_frac: int | None = None
+    index_bits: int
+    step_log2: int
+    c_frac: int
+    score_frac: int
 
     def __post_init__(self) -> None:
         """Build the two tables."""
@@ -167,14 +129,13 @@ class Fmt:
         return np.clip(_rshift(o * self.tanh[self._index(c, self.c_frac)], 8), -128, 127)
 
     def logits(self, acc, out_frac):
-        if self.score_frac is None:
-            return acc * 2.0**-out_frac
         s = np.clip(_rshift(acc, out_frac - self.score_frac), -128, 127)
         return s * 2.0**-self.score_frac
 
 
-# The formats bench.py's --fabric runs, picked by the greedy sweep (fabric-integer-model).
-FABRIC = {"index_bits": 9, "step_log2": 5, "c_frac": 11, "score_frac": 2}
+# The fabric's formats (shared/specs/weight_image.md, "Activations and cell"): a 9-bit table
+# index at 2**-5 (+-8), the cell at 2**-11 (+-16 in 16 bits), int8 scores at 2**-2.
+FABRIC = {"index_bits": 9, "step_log2": 5, "c_frac": 11, "score_frac": SCORE_FRAC}
 
 
 def fabric_fmt(ints: dict) -> Fmt:
@@ -185,8 +146,8 @@ def fabric_fmt(ints: dict) -> Fmt:
 class _IntLstm:
     """The fabric's view of one model: integer weights, its shifts and ``arith``'s formats."""
 
-    def __init__(self, ints: dict, arith) -> None:
-        """``arith`` is ``RTL`` or a ``Fmt``."""
+    def __init__(self, ints: dict, arith: Fmt) -> None:
+        """Run ``ints`` (``read_ints``) in ``arith``'s formats."""
         self.arith = arith
         m = ints["m"]
         self.x_shift = H_FRAC - m["x_frac"]  # layer 0's x-phase products are shifted left
@@ -271,48 +232,3 @@ class IntCharModel(_IntLstm):
         self.calls += 1
         return new, log_softmax(logits)
 
-
-def main() -> None:
-    """Greedy CER of the float stand-in, the RTL as-is and the lined-up formats."""
-    import jiwer
-    import soundfile as sf
-    from bench import eval_sample, list_utterances
-
-    from runtime.features import Fbank
-
-    p = argparse.ArgumentParser()
-    p.add_argument("--n", type=int, default=10)
-    p.add_argument("--root", type=Path, default=Path.home() / "stt-proto")
-    p.add_argument("--am", type=Path, default=Path.home() / "sr_accel/weights/am_fabric.mem")
-    args = p.parse_args()
-
-    ints = read_ints(args.am)
-    m = ints["m"]
-    fb = Fbank(np.array(m["cmvn_mean"]), np.array(m["cmvn_std"]))
-    frac = m["lstm_frac"] + H_FRAC
-    models = {
-        "float": AcousticModel(float_npz(ints)),
-        "rtl": IntAcousticModel(ints, RTL()),
-        "fmt": IntAcousticModel(ints, Fmt(frac)),
-        "fmt int8 scores": IntAcousticModel(ints, Fmt(frac, score_frac=2)),
-    }
-    items = eval_sample(list_utterances(args.root / "data/LibriSpeech/test-clean"))[: args.n]
-    refs, hyps = [], {k: [] for k in models}
-    for k, (flac, ref) in enumerate(items):
-        wav, _ = sf.read(str(flac), dtype="float32")
-        q = fb.int8(fb.extract(wav))
-        refs.append(ref)
-        for name, model in models.items():
-            x = q * 2.0 ** -m["x_frac"] if name == "float" else q
-            hyps[name].append(vocab.collapse(np.asarray(model.logits(x)).argmax(-1)))
-        print(f"[{k + 1}/{len(items)}] {flac.stem}", flush=True)
-    for name in models:
-        print(
-            f"{name:16s} greedy CER {jiwer.cer(refs, hyps[name]):.4f}  "
-            f"WER {jiwer.wer(refs, hyps[name]):.4f}  | {hyps[name][0][:70]!r}"
-        )
-    print(f"{'ref':16s} {refs[0][:70]!r}")
-
-
-if __name__ == "__main__":
-    main()

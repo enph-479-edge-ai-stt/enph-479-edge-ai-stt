@@ -24,16 +24,11 @@ from torch.utils.data import DataLoader
 from shared import vocab
 from shared.decode.beam import CharLM, Config
 from shared.decode.beam_cpp import WordLM, beam_search
-from training.am.dataset import LibriSpeechFeatures, Utterance, collate
+from shared.librispeech import Utterance
+from training.am.dataset import LibriSpeechFeatures, collate
 from training.am.model import AcousticModel
 from training.cm.model import CharModel, State
-
-
-def log(log_path: str | Path, msg: str) -> None:
-    """Print ``msg`` and append it to ``log_path``."""
-    print(msg)
-    with open(log_path, "a", encoding="utf-8") as f:
-        f.write(msg + "\n")
+from training.lstm.train import log
 
 
 def load_models(

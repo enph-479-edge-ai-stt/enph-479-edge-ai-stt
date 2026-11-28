@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 from shared import vocab
 
-N_SLOTS = 256
+from runtime.models import N_SLOTS
 
 
 def _c(ch: str) -> int:

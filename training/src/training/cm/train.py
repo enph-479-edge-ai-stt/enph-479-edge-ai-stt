@@ -20,7 +20,7 @@ import torch
 from torch.nn import functional as F
 
 from shared import vocab
-from training.am.dataset import list_utterances
+from shared.librispeech import list_utterances
 from training.cm.dataset import sample_sentences, to_stream
 from training.cm.model import CharModel
 from training.data.librispeech import download_lm_text, download_subset

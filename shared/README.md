@@ -6,7 +6,10 @@ Cross-vertical specs, golden vectors, and the code more than one vertical runs.
 
 - `src/shared/`: the `stt-shared` Python package, which training depends on and the runtime will (`../shared` as a path dependency). Python 3.10 or newer (the board's), numpy only, plus KenLM for the word LM (the `wlm` extra).
   - `vocab.py`: the 30-symbol character vocab (provisional). Changing it invalidates every trained checkpoint.
-  - `decode/beam.py`: CTC prefix beam search fused with the char-LM and the word LM (the paper's N-best search), plain Python. The readable reference: it writes the golden case, and the C++ search below is a port of it.
+  - `features.py`: the feature spec's constants (frame, FFT, mel, delta sizes and the 123-dim input), which training's torch extraction and the runtime's numpy port both use. Provisional: changing them invalidates every trained AM.
+  - `weight_image.py`: the weight image's fixed constants (weight and bias widths, h's scale, the gate order per pass) from `specs/weight_image.md`, which training's export, the runtime's repack and its integer model use. Each model's own scales travel in its image's manifest.
+  - `librispeech.py`: the LibriSpeech utterance list and `decode_split`, the dev-clean tuning sample and the 500 test-clean clips every decode is scored on, so `decode.ipynb` and the board's checks score the same clips.
+  - `decode/beam.py`: CTC prefix beam search fused with the char-LM and the word LM (the paper's N-best search), plain Python, and `log_softmax`, logits to the log-probs it takes. The readable reference: it writes the golden case, and the C++ search below is a port of it.
   - `decode/beam_cpp*.so`: the C++ search, built from `cpp/` (not in git). The one that runs: `decode.ipynb` decodes with it, with the models in torch, and the board will with them on the fabric. About 7x faster than `beam.py` on the board's A53s (0.14x against 0.96x real time at beam 128), with the same N-best and scores.
   - `decode/wlm.py`: OpenSLR's trigram through KenLM, a word at a time, and word perplexity on a test set.
   - `decode/golden.py`: writes `golden/decode/`.
@@ -16,7 +19,5 @@ Cross-vertical specs, golden vectors, and the code more than one vertical runs.
 - `golden/decode/`: the beam search's golden case, which pins its output. See its README.
 
 - `golden/features/`: the features' golden case: one real clip, training's features and int8 frames for it, which the runtime's numpy port is held to. See its README.
-
-Still living in the training code, provisional: the feature spec (`training/src/training/features/fbank.py`).
 
 `uv sync --extra wlm` and `uv run pytest` here, as in `training/`. kenlm builds from source, so not on Windows, where its tests skip. The C++ search's tests (`tests/test_beam_cpp.py`) skip until it is built: `uv run --with pybind11 bash cpp/build.sh <kenlm source dir>`, as CI does.

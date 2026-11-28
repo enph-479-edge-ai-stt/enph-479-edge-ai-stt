@@ -16,8 +16,8 @@ from __future__ import annotations
 import time
 
 import numpy as np
-
 from shared import vocab
+from shared.decode.beam import log_softmax
 
 
 def _sigmoid(x: np.ndarray) -> np.ndarray:
@@ -28,12 +28,6 @@ def _cell(gates: np.ndarray, c: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     i, f, g, o = np.split(gates, 4, axis=-1)
     c = _sigmoid(f) * c + _sigmoid(i) * np.tanh(g)
     return _sigmoid(o) * np.tanh(c), c
-
-
-def log_softmax(logits: np.ndarray) -> np.ndarray:
-    """Along the last axis. The ARM's step after either model."""
-    z = logits - logits.max(axis=-1, keepdims=True)
-    return z - np.log(np.exp(z).sum(axis=-1, keepdims=True))
 
 
 class Lstm:

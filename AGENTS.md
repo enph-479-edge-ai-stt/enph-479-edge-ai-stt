@@ -21,7 +21,7 @@ The repo is split by the three things that get built, each with its own toolchai
 | 2. Hardware + flashing to FPGA | `hardware/` | Local Linux box with Vivado | Bitstream (`.bit` + `.hwh`) |
 | 3. Runtime on the SoM Linux | `runtime/` | KV260 ARM cores, Ubuntu + PYNQ | The live mic-to-browser demo |
 
-`shared/` holds the cross-vertical contracts (feature spec, fixed-point formats, weight image layout, golden vectors) and the `stt-shared` Python package (`shared/src/shared/`: the vocab and the decoder), the code both training and the runtime run. Nothing in `shared/` belongs to one vertical.
+`shared/` holds the cross-vertical contracts (feature spec, fixed-point formats, weight image layout, golden vectors) and the `stt-shared` Python package (`shared/src/shared/`: the vocab, the decoder, and the constants both sides must agree on: the feature spec, the weight image's widths and the decode test sample), the code both training and the runtime run. Nothing in `shared/` belongs to one vertical.
 
 **Hard invariant — no cross-vertical imports.** `training/`, `hardware/`, and `runtime/` must never import from, or otherwise depend on, one another. Anything two verticals both need lives in `shared/`, and in `shared/` only: the verticals depend on `shared/`, never on each other. They run on different machines and Python versions, so a cross-vertical import would not even resolve. Code in `shared/` has to run on all of them: Python 3.10 (the board's), numpy only, no torch.
 

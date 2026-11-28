@@ -1,10 +1,11 @@
 """The board's feature extraction: numpy port of ``training/src/training/features/fbank.py``.
 
-16 kHz waveform -> 123-dim log-mel features -> CMVN -> int8 at step 2**-5, the AM's input
-as the fabric takes it. Matches torchaudio's ``MelSpectrogram`` with the training
-constants: ``torch.stft`` centres the 400-sample periodic Hamming window in each 512-sample
-frame (``center=False``), HTK mel scale from 0 Hz to 8 kHz with no filter normalization,
-and ``ComputeDeltas`` (replicate padding, kernel -2..2 / 10).
+16 kHz waveform -> 123-dim log-mel features -> CMVN -> int8 at the AM's input scale
+(``x_frac`` in its manifest), as the fabric takes it. Matches torchaudio's
+``MelSpectrogram`` with the constants in ``shared.features``: ``torch.stft`` centres the
+400-sample periodic Hamming window in each 512-sample frame (``center=False``), HTK mel
+scale from 0 Hz to 8 kHz with no filter normalization, and ``ComputeDeltas`` (replicate
+padding, kernel -2..2 / 10).
 
 ``tests/test_features.py`` holds it to training's through ``shared/golden/features/``.
 """
@@ -12,15 +13,9 @@ and ``ComputeDeltas`` (replicate padding, kernel -2..2 / 10).
 from __future__ import annotations
 
 import numpy as np
+from shared.features import DELTA_WIN, HOP_LENGTH, LOG_EPS, N_FFT, N_MELS, SAMPLE_RATE, WIN_LENGTH
 
-SAMPLE_RATE = 16_000
-N_FFT = 512
-WIN_LENGTH = 400
-HOP_LENGTH = 160
-N_MELS = 40
-LOG_EPS = 1e-10
-DELTA_N = 2  # ComputeDeltas(win_length=5)
-X_FRAC = 5  # AcousticModel.x_frac
+DELTA_N = DELTA_WIN // 2  # frames on each side
 
 
 def _hz_to_mel(f: np.ndarray) -> np.ndarray:
@@ -52,7 +47,7 @@ def _window() -> np.ndarray:
 
 
 def _deltas(x: np.ndarray) -> np.ndarray:
-    """``ComputeDeltas(win_length=5)`` along time for ``x`` ``[T, D]``."""
+    """``ComputeDeltas(win_length=DELTA_WIN)`` along time for ``x`` ``[T, D]``."""
     pad = np.pad(x, ((DELTA_N, DELTA_N), (0, 0)), mode="edge")
     t = x.shape[0]
     out = sum(k * pad[DELTA_N + k : DELTA_N + k + t] for k in range(-DELTA_N, DELTA_N + 1))
@@ -62,10 +57,11 @@ def _deltas(x: np.ndarray) -> np.ndarray:
 class Fbank:
     """Feature extraction with the filterbank and window built once."""
 
-    def __init__(self, mean: np.ndarray, std: np.ndarray) -> None:
-        """Store the AM's CMVN statistics and build the window and mel filters."""
+    def __init__(self, mean: np.ndarray, std: np.ndarray, x_frac: int) -> None:
+        """Store the AM's CMVN statistics and input scale, build the window and mel filters."""
         self.mean = mean.astype(np.float64)
         self.std = std.astype(np.float64)
+        self.x_frac = x_frac
         self.window = _window()
         self.filters = mel_filters()
 
@@ -83,6 +79,6 @@ class Fbank:
         return np.concatenate([static, d1, _deltas(d1)], axis=1)
 
     def int8(self, feats: np.ndarray) -> np.ndarray:
-        """CMVN, then int8 at step ``2**-X_FRAC``: what the runtime sends the fabric."""
-        x = (feats - self.mean) / self.std * 2.0**X_FRAC
+        """CMVN, then int8 at step ``2**-x_frac``: what the runtime sends the fabric."""
+        x = (feats - self.mean) / self.std * 2.0**self.x_frac
         return np.clip(np.round(x), -128, 127).astype(np.int8)

@@ -22,14 +22,15 @@ import time
 from dataclasses import asdict, replace
 from pathlib import Path
 
+from shared.librispeech import DEV_CLEAN_UTTS, decode_split, list_utterances
+
 
 def run(args: argparse.Namespace) -> None:
     """Transcribe the utterances on the fabric, save the transcripts and times."""
-    from bench import eval_sample, list_utterances
-
     from runtime.transcribe import DECODE_RUN_4, Transcriber
 
-    items = eval_sample(list_utterances(args.librispeech / "test-clean"))[: args.n]
+    test = list_utterances(args.librispeech / "test-clean")
+    items = decode_split(DEV_CLEAN_UTTS, test)[1][: args.n]
     cfg = DECODE_RUN_4 if args.gamma is None else replace(DECODE_RUN_4, gamma=args.gamma)
     t0 = time.perf_counter()
     tr = Transcriber(args.bitfile, args.images, args.arpa, cfg)

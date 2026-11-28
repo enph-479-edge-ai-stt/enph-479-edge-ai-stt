@@ -18,43 +18,21 @@ from __future__ import annotations
 
 import argparse
 import json
-import random
 import resource
 import time
 from pathlib import Path
 
 import fixed
+import jiwer
 import numpy as np
 import soundfile as sf
 from shared import vocab
 from shared.decode import beam_cpp
-from shared.decode.beam import Config
-from standin import AcousticModel, CharModel, log_softmax
+from shared.decode.beam import Config, log_softmax
+from shared.librispeech import DEV_CLEAN_UTTS, decode_split, list_utterances
+from standin import AcousticModel, CharModel
 
 from runtime.features import Fbank
-
-# decode.ipynb drew its 100 tuning utterances from dev-clean (2,703 of them) before the
-# 500 test-clean ones, from the same Random(0).
-DEV_CLEAN_UTTS = 2703
-TUNE_UTTS = 100
-EVAL_UTTS = 500
-
-
-def list_utterances(subset_dir: Path) -> list[tuple[Path, str]]:
-    """(flac path, transcript) per utterance, sorted, as ``training.am.dataset`` lists them."""
-    items = []
-    for trans in sorted(subset_dir.glob("*/*/*.trans.txt")):
-        for line in trans.read_text(encoding="utf-8").splitlines():
-            utt_id, _, text = line.partition(" ")
-            items.append((trans.parent / f"{utt_id}.flac", text))
-    return items
-
-
-def eval_sample(test: list[tuple[Path, str]]) -> list[tuple[Path, str]]:
-    """decode.ipynb's 500 test-clean utterances, in its order."""
-    rng = random.Random(0)
-    rng.sample(range(DEV_CLEAN_UTTS), TUNE_UTTS)
-    return rng.sample(test, EVAL_UTTS)
 
 
 def rss_mb() -> float:
@@ -64,8 +42,6 @@ def rss_mb() -> float:
 
 def main() -> None:
     """Decode ``--n`` utterances, print per-utterance and total timings, save them as JSON."""
-    import jiwer  # here, so fabric_decode.py can import the utterance list under PYNQ's venv
-
     p = argparse.ArgumentParser()
     p.add_argument("--n", type=int, default=10)
     p.add_argument("--beam", type=int, default=128)
@@ -82,7 +58,7 @@ def main() -> None:
     am_ints = fixed.read_ints(args.images / "am_fabric.mem")
     cm_ints = fixed.read_ints(args.images / "cm_fabric.mem")
     m = am_ints["m"]
-    fb = Fbank(np.array(m["cmvn_mean"]), np.array(m["cmvn_std"]))
+    fb = Fbank(np.array(m["cmvn_mean"]), np.array(m["cmvn_std"]), m["x_frac"])
     if args.fabric:
         am = fixed.IntAcousticModel(am_ints, fixed.fabric_fmt(am_ints))
         cm = fixed.IntCharModel(cm_ints, fixed.fabric_fmt(cm_ints))
@@ -96,7 +72,8 @@ def main() -> None:
     wlm = beam_cpp.WordLM(str(arpa))
     print(f"KenLM loaded in {time.perf_counter() - t0:.1f} s, peak RSS {rss_mb():.0f} MB")
 
-    items = eval_sample(list_utterances(args.root / "data/LibriSpeech/test-clean"))[: args.n]
+    test = list_utterances(args.root / "data/LibriSpeech/test-clean")
+    items = decode_split(DEV_CLEAN_UTTS, test)[1][: args.n]
     stages = ("read", "features", "int8", "am_standin", "log_softmax", "search_arm", "cm_standin")
     rows, refs, greedy_hyps, beam_hyps = [], [], [], []
     for i, (flac, ref) in enumerate(items):

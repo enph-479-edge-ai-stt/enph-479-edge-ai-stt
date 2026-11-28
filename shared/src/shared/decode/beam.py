@@ -44,6 +44,12 @@ _EXTEND = [i for i, c in enumerate(vocab.CHARS) if len(c) == 1]
 _INDEX = {vocab.CHARS[i]: i for i in _EXTEND}
 
 
+def log_softmax(logits: np.ndarray) -> np.ndarray:
+    """Along the last axis: a model's logits as the log-probs the search takes."""
+    z = logits - logits.max(axis=-1, keepdims=True)
+    return z - np.log(np.exp(z).sum(axis=-1, keepdims=True))
+
+
 @dataclass(frozen=True)
 class Config:
     """Search settings and LM weights. The weights are tuned on dev-clean."""

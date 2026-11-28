@@ -22,17 +22,12 @@ import time
 
 import numpy as np
 from shared import vocab
+from shared.decode.beam import log_softmax
 
 # The fabric's int8 scores are the logits * 2**SCORE_FRAC (shared/specs/weight_image.md,
 # "Activations and cell").
 SCORE_FRAC = 2
-N_SLOTS = 256  # fabric.N_SLOTS, repeated so this module imports without pynq
-
-
-def log_softmax(logits: np.ndarray) -> np.ndarray:
-    """Along the last axis."""
-    z = logits - logits.max(axis=-1, keepdims=True)
-    return z - np.log(np.exp(z).sum(axis=-1, keepdims=True))
+N_SLOTS = 256  # char-LM context slots (BEAM and SRC_BEAM, 0..255)
 
 
 def logits(scores: np.ndarray) -> np.ndarray:

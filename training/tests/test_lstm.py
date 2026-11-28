@@ -17,12 +17,9 @@ pytest.importorskip("torchaudio")
 
 from conftest import SENTENCES, write_subset  # noqa: E402
 
+from shared.librispeech import list_utterances  # noqa: E402
 from training.am import train as am  # noqa: E402
-from training.am.dataset import (  # noqa: E402
-    LibriSpeechFeatures,
-    compute_cmvn_over,
-    list_utterances,
-)
+from training.am.dataset import LibriSpeechFeatures, compute_cmvn_over  # noqa: E402
 from training.am.model import AcousticModel  # noqa: E402
 from training.cm import train as cm  # noqa: E402
 from training.cm.dataset import to_stream  # noqa: E402
