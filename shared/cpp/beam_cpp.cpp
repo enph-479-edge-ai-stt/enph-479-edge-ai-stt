@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -85,8 +86,8 @@ class WordLM {
   }
 
   // Natural-log prob of `word` after `in`; `out` gets the state after it.
-  double score(const lm::ngram::State& in, const std::string& word, lm::ngram::State* out) const {
-    lm::WordIndex w = model_->BaseVocabulary().Index(word);
+  double score(const lm::ngram::State& in, std::string_view word, lm::ngram::State* out) const {
+    lm::WordIndex w = model_->BaseVocabulary().Index(StringPiece(word.data(), word.size()));
     double logp = model_->BaseScore(&in, w, out);
     if (w == 0) logp += OOV_PENALTY;
     return logp * LN10;
@@ -97,10 +98,11 @@ class WordLM {
     return model_->BaseScore(&in, model_->BaseVocabulary().Index("</s>"), &out) * LN10;
   }
 
-  bool is_prefix(const std::string& text) const {
+  bool is_prefix(std::string_view text) const {
     const std::vector<std::string>& w = words_.words;
-    auto it = std::lower_bound(w.begin(), w.end(), text);
-    return it != w.end() && it->compare(0, text.size(), text) == 0;
+    auto it = std::lower_bound(w.begin(), w.end(), text,
+                               [](const std::string& a, std::string_view b) { return std::string_view(a) < b; });
+    return it != w.end() && std::string_view(*it).substr(0, text.size()) == text;
   }
 
   double oov_penalty() const { return OOV_PENALTY * LN10; }
@@ -115,8 +117,14 @@ struct Config {
   double alpha, beta, gamma, prune;
 };
 
+// FNV-1a over a prefix's text, extended a character at a time, so a child's hash comes from
+// its parent's in one step instead of rereading the whole text.
+constexpr uint64_t FNV_BASIS = 14695981039346656037ull, FNV_PRIME = 1099511628211ull;
+uint64_t hash_after(uint64_t h, char ch) { return (h ^ static_cast<unsigned char>(ch)) * FNV_PRIME; }
+
 struct Prefix {
   std::string text;
+  uint64_t hash = FNV_BASIS;  // of text
   double lm = 0.0;
   size_t word_start = 0;
   lm::ngram::State wstate;
@@ -127,23 +135,41 @@ struct Prefix {
 };
 using PrefixPtr = std::shared_ptr<Prefix>;
 
-// A beam (or the next one being built): entries in insertion order, plus text -> position.
-// The keys view the prefixes' own text, which the entries keep alive.
+// A beam (or the next one being built): entries in insertion order, plus an open-addressing
+// index on their prefixes' hashes. `reset` sizes it for the most entries it will get, so the
+// entries never move while the search holds pointers to them, and a beam's storage is reused
+// from frame to frame instead of allocated.
 struct Entry {
   double p_b, p_nb;
   PrefixPtr pre;
 };
 struct Beam {
   std::vector<Entry> entries;
-  std::unordered_map<std::string_view, size_t> index;
+  std::vector<int32_t> slots;  // an entry's position, or -1
+  size_t mask = 0;
 
-  Entry* find(std::string_view text) {
-    auto it = index.find(text);
-    return it == index.end() ? nullptr : &entries[it->second];
+  void reset(size_t max_entries) {
+    entries.clear();
+    entries.reserve(max_entries);
+    size_t cap = 16;
+    while (cap < 2 * max_entries) cap <<= 1;
+    slots.assign(cap, -1);
+    mask = cap - 1;
+  }
+  // The entry whose prefix has hash `h` and a text `same` accepts.
+  template <typename Same>
+  Entry* find(uint64_t h, Same same) {
+    for (size_t i = h & mask; slots[i] >= 0; i = (i + 1) & mask) {
+      Entry& e = entries[slots[i]];
+      if (e.pre->hash == h && same(e.pre->text)) return &e;
+    }
+    return nullptr;
   }
   Entry& add(PrefixPtr pre) {
+    size_t i = pre->hash & mask;
+    while (slots[i] >= 0) i = (i + 1) & mask;
+    slots[i] = static_cast<int32_t>(entries.size());
     entries.push_back({NEG_INF, NEG_INF, std::move(pre)});
-    index.emplace(entries.back().pre->text, entries.size() - 1);
     return entries.back();
   }
 };
@@ -159,10 +185,12 @@ std::vector<double> as_row(const py::handle& logp) {
   return std::vector<double>(a.data(), a.data() + a.size());
 }
 
-PrefixPtr extend(const PrefixPtr& pre, int c, const Config& cfg, const WordLM* wlm) {
+// `h` is the new text's hash, hash_after(pre->hash, CHARS[c]).
+PrefixPtr extend(const PrefixPtr& pre, int c, uint64_t h, const Config& cfg, const WordLM* wlm) {
   char ch = CHARS[c];
   auto out = std::make_shared<Prefix>();
   out->text = pre->text + ch;
+  out->hash = h;
   double lm = pre->lm;
   if (!pre->clogp.empty()) lm += cfg.alpha * pre->clogp[c];
   out->wstate = pre->wstate;
@@ -170,11 +198,12 @@ PrefixPtr extend(const PrefixPtr& pre, int c, const Config& cfg, const WordLM* w
   if (ch == SPACE) {
     lm += cfg.gamma;
     if (wlm) {
-      double logp = wlm->score(pre->wstate, pre->text.substr(pre->word_start), &out->wstate);
+      std::string_view word = std::string_view(pre->text).substr(pre->word_start);
+      double logp = wlm->score(pre->wstate, word, &out->wstate);
       lm += cfg.beta * logp;
     }
     out->word_start = pre->text.size() + 1;
-  } else if (wlm && !wlm->is_prefix(out->text.substr(pre->word_start))) {
+  } else if (wlm && !wlm->is_prefix(std::string_view(out->text).substr(pre->word_start))) {
     lm += cfg.beta * wlm->oov_penalty();
   }
   out->lm = lm;
@@ -207,7 +236,7 @@ void advance_cm(const py::object& cm, const Beam& beam) {
 double finish(const Prefix& pre, const Config& cfg, const WordLM* wlm) {
   double lm = 0.0;
   if (!pre.clogp.empty()) lm += cfg.alpha * pre.clogp[EOS_IDX];
-  std::string word = pre.text.substr(pre.word_start);
+  std::string_view word = std::string_view(pre.text).substr(pre.word_start);
   if (!word.empty()) lm += cfg.gamma;
   if (wlm) {
     lm::ngram::State state = pre.wstate, out;
@@ -235,7 +264,8 @@ std::vector<std::pair<std::string, double>> beam_search(
     root->cstate = s[0];
     root->clogp = as_row(s[1]);
   }
-  Beam beam;
+  Beam beam, nxt, kept;  // reused every frame
+  beam.reset(1);
   beam.add(std::move(root)).p_b = 0.0;  // so the root's CM state goes when the beam drops it
 
   size_t n_frames = logp.shape(0), v = logp.shape(1);
@@ -248,13 +278,12 @@ std::vector<std::pair<std::string, double>> beam_search(
     chars.clear();
     for (int c = FIRST_CHAR; c <= LAST_CHAR; ++c)
       if (row[c] >= cfg.prune) chars.push_back(c);
-    Beam nxt;
-    nxt.entries.reserve(beam.entries.size() * (chars.size() + 1));
+    nxt.reset(beam.entries.size() * (chars.size() + 1));
     for (const Entry& e : beam.entries) {
       const std::string& text = e.pre->text;
       double p = logadd(e.p_b, e.p_nb);
       // Blank, or the last character again: the prefix stays as it is.
-      Entry* entry = nxt.find(text);
+      Entry* entry = nxt.find(e.pre->hash, [&](const std::string& s) { return s == text; });
       if (!entry) entry = &nxt.add(e.pre);
       entry->p_b = logadd(entry->p_b, p + blank);
       if (!text.empty()) entry->p_nb = logadd(entry->p_nb, e.p_nb + row[char_index(text.back())]);
@@ -262,17 +291,22 @@ std::vector<std::pair<std::string, double>> beam_search(
       for (int c : chars) {
         char ch = CHARS[c];
         if (ch == SPACE && (text.empty() || text.back() == SPACE)) continue;
-        std::string next = text + ch;
-        entry = nxt.find(next);
+        // text + ch, matched without building it.
+        uint64_t h = hash_after(e.pre->hash, ch);
+        auto is_next = [&](const std::string& s) {
+          return s.size() == text.size() + 1 && s.back() == ch && s.compare(0, text.size(), text) == 0;
+        };
+        entry = nxt.find(h, is_next);
         if (!entry) {
-          Entry* old = beam.find(next);
-          entry = &nxt.add(old ? old->pre : extend(e.pre, c, cfg, wlm));
+          Entry* old = beam.find(h, is_next);
+          entry = &nxt.add(old ? old->pre : extend(e.pre, c, h, cfg, wlm));
         }
         double from_p = !text.empty() && text.back() == ch ? e.p_b : p;
         entry->p_nb = logadd(entry->p_nb, from_p + row[c]);
       }
     }
-    // heapq.nlargest: the top `beam` by score, ties in insertion order.
+    // heapq.nlargest: the top `beam` by score, ties in insertion order. Breaking ties by
+    // position makes the order total, so partial_sort picks exactly what a stable sort would.
     keys.resize(nxt.entries.size());
     for (size_t i = 0; i < keys.size(); ++i) {
       const Entry& e = nxt.entries[i];
@@ -280,12 +314,18 @@ std::vector<std::pair<std::string, double>> beam_search(
     }
     order.resize(keys.size());
     std::iota(order.begin(), order.end(), 0);
-    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return keys[a] > keys[b]; });
-    order.resize(std::min(order.size(), cfg.beam));
-    Beam kept;
-    kept.entries.reserve(order.size());
-    for (size_t i : order) kept.add(nxt.entries[i].pre) = nxt.entries[i];
-    beam = std::move(kept);
+    size_t k = std::min(order.size(), cfg.beam);
+    std::partial_sort(order.begin(), order.begin() + k, order.end(), [&](size_t a, size_t b) {
+      return keys[a] > keys[b] || (keys[a] == keys[b] && a < b);
+    });
+    kept.reset(k);
+    for (size_t j = 0; j < k; ++j) {
+      Entry& src = nxt.entries[order[j]];
+      Entry& dst = kept.add(std::move(src.pre));
+      dst.p_b = src.p_b;
+      dst.p_nb = src.p_nb;
+    }
+    std::swap(beam, kept);
     if (use_cm) advance_cm(cm, beam);
   }
 
