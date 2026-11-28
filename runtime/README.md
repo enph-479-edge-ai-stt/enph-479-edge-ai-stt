@@ -16,6 +16,23 @@ FLAC -> features -> CMVN -> int8 -> **AM on the fabric** -> log-softmax -> beam 
 The decoder (beam search with the char LM and the word LM, built in C++ as `shared.decode.beam_cpp`) and the vocab are in `shared/` (the `stt-shared` package), a path dependency on `../shared`: training runs the same code on Colab.
 
 `checks/` holds the scripts that hold the fabric to the integer model: the integer model itself, the board's bit-exact reference (`fixed.py`), the whole pipeline on the CPU from a pair of weight images (`bench.py`), and the board checks against it (`fork_test.py`, and `fabric_decode.py`, the 500-clip check of `transcribe.py`). The package does no RNN math in software, so they stay out of it. See its README.
+`notebooks/transcribe.ipynb` runs `Transcriber` from the board's own Jupyter: one clip with its audio, reference, transcript and per-stage times, a batch with its WER, and any audio file you give it. See "Running the notebook" below.
+
+## Running the notebook
+
+PYNQ's Jupyter runs as root (so the fabric is reachable) on port 9090, password-protected, serving `/root/jupyter_notebooks`. Link this folder into it once:
+
+```bash
+sudo ln -s /home/ubuntu/stt-repo/runtime/notebooks /root/jupyter_notebooks/stt
+```
+
+Then open `http://<board>:9090` (over Tailscale from the laptop), go to `stt/transcribe.ipynb`, and set the paths in its first cell. It loads the word LM like any decode does, so run it alone: shut its kernel down before `bench.py` or `fabric_decode.py`. To run it start to finish from SSH instead (outputs saved to the copy):
+
+```bash
+sudo /usr/local/share/pynq-venv/bin/jupyter nbconvert --to notebook --execute \
+    --ExecutePreprocessor.timeout=1800 --output /tmp/transcribe-run.ipynb \
+    /home/ubuntu/stt-repo/runtime/notebooks/transcribe.ipynb
+```
 
 ## Board setup: installing the runtime into PYNQ's venv
 
